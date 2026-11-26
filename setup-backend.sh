@@ -18,9 +18,9 @@ npm pkg set type=module
 npm pkg set scripts.dev="tsx watch src/server.ts"
 
 npm install \
-  @prisma/adapter-pg @prisma/client bcryptjs cookie-parser cors dotenv express pg zod
+  @prisma/adapter-pg@7 @prisma/client@7 bcryptjs cookie-parser cors dotenv express pg zod
 npm install -D \
-  @biomejs/biome @types/cookie-parser @types/cors @types/pg prisma typescript tsx @types/node @types/express
+  @biomejs/biome @types/cookie-parser @types/cors @types/pg prisma@7 typescript tsx @types/node @types/express
 npx tsc --init
 
 # creating the folder structure
