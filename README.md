@@ -40,7 +40,7 @@ git --version
 Pick a permanent place for it, because the command will point to this folder.
 
 ```bash
-git clone https://github.com/<your-username>/<repo-name>.git ~/mkbackend-setup
+git clone https://github.com/Musfiqur-Rahman0/Bash-starter-templates-for-development.git
 ```
 
 ### 2. Add the command
