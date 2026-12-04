@@ -1,39 +1,131 @@
 #!/usr/bin/env bash
 set -e
 
+# ============================================================
+# PHASE 1: ASK QUESTIONS (nothing is installed or created yet)
+# ============================================================
+
 name="$1"
 if [ -z "$name" ]; then
   echo "Usage: mkbackend-setup <project-name | .>"
   exit 1
 fi
 
+PS3="Enter a number: "
+
+# --- single choice: setup type ---
+echo "Choose a setup type:"
+select mode in "Simple (Express + dotenv)" "Custom (choose everything)"; do
+  [ -n "$mode" ] && break
+  echo "Pick a number from the list."
+done
+
+if [[ "$mode" == Simple* ]]; then
+  simple=1
+else
+  simple=0
+fi
+
+if [ "$simple" = 1 ]; then
+  framework="Express"
+  database="None"
+  picks=""
+else
+  # --- single choice: framework ---
+  echo "Choose a framework:"
+  select framework in "Express" "Fastify"; do
+    [ -n "$framework" ] && break
+    echo "Pick a number from the list."
+  done
+
+  # --- single choice: database ---
+  echo "Choose a database setup:"
+  select database in "PostgreSQL + Prisma 7" "PostgreSQL + Drizzle" "MongoDB + Mongoose" "None"; do
+    [ -n "$database" ] && break
+    echo "Pick a number from the list."
+  done
+
+  # --- multiple choice: extra packages ---
+  # The three arrays line up by position: item 1 in each belongs together.
+  # To add an option, add one item to ALL THREE arrays at the same position.
+  extras=("bcryptjs (password hashing)" "jose (JWT)" "Stripe" "Cloudinary + Multer (uploads)" "CORS + cookie-parser")
+  pkgs=("bcryptjs" "jose" "stripe" "cloudinary multer" "cors cookie-parser")
+  types=("" "" "" "@types/multer" "@types/cors @types/cookie-parser")
+
+  echo "Extra packages (type numbers separated by spaces, or press Enter to skip):"
+  for i in "${!extras[@]}"; do
+    echo "  $((i + 1))) ${extras[$i]}"
+  done
+  read -rp "Your choice: " picks
+fi
+
+deps=""
+devdeps=""
+for n in $picks; do
+  if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le "${#extras[@]}" ]; then
+    deps="$deps ${pkgs[$((n - 1))]}"
+    devdeps="$devdeps ${types[$((n - 1))]}"
+  fi
+done
+
+# Fastify uses its own plugins instead of cors / cookie-parser
+if [ "$framework" = "Fastify" ]; then
+  deps="${deps//cors cookie-parser/@fastify/cors @fastify/cookie}"
+  devdeps="${devdeps//@types\/cors @types\/cookie-parser/}"
+fi
+
+# ============================================================
+# PHASE 2: TURN ANSWERS INTO PACKAGE LISTS
+# ============================================================
+
+# zod is installed in Custom mode because normalizeError.ts uses it
+if [ "$simple" = 1 ]; then
+  base_deps="dotenv"
+else
+  base_deps="dotenv zod"
+fi
+base_dev="typescript tsx @types/node @biomejs/biome"
+
+case "$framework" in
+  "Express") fw_deps="express"; fw_dev="@types/express" ;;
+  "Fastify") fw_deps="fastify"; fw_dev="" ;;
+esac
+
+case "$database" in
+  "PostgreSQL + Prisma 7") db_deps="@prisma/client@7 @prisma/adapter-pg@7 pg"; db_dev="prisma@7 @types/pg" ;;
+  "PostgreSQL + Drizzle")  db_deps="drizzle-orm pg";                          db_dev="drizzle-kit @types/pg" ;;
+  "MongoDB + Mongoose")    db_deps="mongoose";                                db_dev="" ;;
+  "None")                  db_deps="";                                        db_dev="" ;;
+esac
+
+# ============================================================
+# PHASE 3: CREATE THE PROJECT
+# ============================================================
+
 if [ "$name" != "." ]; then
   mkdir "$name" && cd "$name"
 fi
 
-
-# installing all the dependencies and initializing the project
 npm init -y
 npm pkg set type=module
 npm pkg set scripts.dev="tsx watch src/server.ts"
 
-npm install \
-  @prisma/adapter-pg @prisma/client bcryptjs cookie-parser cors dotenv express pg zod
-npm install -D \
-  @biomejs/biome @types/cookie-parser @types/cors @types/pg prisma typescript tsx @types/node @types/express
+# variables are unquoted on purpose so each package becomes its own argument
+# shellcheck disable=SC2086
+npm install $base_deps $fw_deps $db_deps $deps
+# shellcheck disable=SC2086
+npm install -D $base_dev $fw_dev $db_dev $devdeps
+
 npx tsc --init
 
-# creating the folder structure
-mkdir -p src/{routes,modules,middleware,lib,utils,config,db,shared,types}
-mkdir -p src/shared/{errors,utils}
-touch src/{app,server}.ts
-touch src/config/{env,index}.ts
+# ------------------------------------------------------------
+# SIMPLE MODE: minimal Express + dotenv, then stop
+# ------------------------------------------------------------
+if [ "$simple" = 1 ]; then
+  mkdir -p src
 
-# initializing the app and exporting it
-cat > src/app.ts << 'EOF'
+  cat > src/app.ts << 'EOF'
 import express from "express";
-import routeNotFoundHandler from "./middleware/routeNotFound.js";
-import { errorHandler } from "./middleware/globalError.js";
 
 const app = express();
 app.use(express.json());
@@ -42,27 +134,39 @@ app.get("/", (_req, res) => {
   res.json({ ok: true });
 });
 
-app.use(routeNotFoundHandler);
-app.use(errorHandler);
-
 export default app;
 EOF
 
-# running the server from env port or default 5000
-cat > src/server.ts << 'EOF'
+  cat > src/server.ts << 'EOF'
+import "dotenv/config";
 import app from "./app.js";
-import config from "./config/index.js";
 
-const main = async () => {
-  app.listen(config.port, () => {
-    console.log(`Server is running at http://localhost:${config.port}`);
-  });
-};
+const port = process.env.PORT || 5000;
 
-main();
+app.listen(port, () => {
+  console.log(`Server is running at http://localhost:${port}`);
+});
 EOF
 
-# configuring env
+  printf 'PORT=5000\n' > .env
+  printf 'node_modules\n.env\ndist\n' > .gitignore
+  git init
+
+  echo ""
+  echo "Done. Simple Express setup."
+  echo "Next: npm run dev"
+  exit 0
+fi
+
+# ------------------------------------------------------------
+# folder structure
+# ------------------------------------------------------------
+mkdir -p src/{routes,modules,middleware,lib,utils,config,db,shared,types}
+mkdir -p src/shared/{errors,utils}
+
+# ------------------------------------------------------------
+# config (every framework needs these)
+# ------------------------------------------------------------
 cat > src/config/env.ts << 'EOF'
 import dotenv from "dotenv";
 import path from "path";
@@ -85,25 +189,11 @@ const config = {
 export default config;
 EOF
 
-touch src/middleware/asyncHandler.ts
-
-cat > src/middleware/asyncHandler.ts << 'EOF' 
-import type { RequestHandler } from "express";
-
-export function asyncHandler(handler: RequestHandler): RequestHandler {
-  return (req, res, next) => {
-    Promise.resolve()
-      .then(() => handler(req, res, next))
-      .catch(next);
-  };
-}
-EOF
-
-touch src/shared/errors/{appError,normalizeError}.ts
-touch src/shared/utils/{sendErrors,sendResponse,apiInterface}.ts
-
-cat > src/shared/errors/appError.ts << 'EOF' 
-  export type ErrorCode =
+# ------------------------------------------------------------
+# shared error + response types (framework independent)
+# ------------------------------------------------------------
+cat > src/shared/errors/appError.ts << 'EOF'
+export type ErrorCode =
   | "VALIDATION_ERROR"
   | "AUTHENTICATION_ERROR"
   | "AUTHORIZATION_ERROR"
@@ -197,7 +287,7 @@ export const AppErrors = {
 };
 EOF
 
-cat > src/shared/errors/normalizeError.ts << 'EOF' 
+cat > src/shared/errors/normalizeError.ts << 'EOF'
 import { ZodError } from "zod";
 import { AppError, type ErrorCode } from "./appError.js";
 
@@ -218,7 +308,6 @@ function formatZodDetails(error: ZodError): Record<string, string[]> {
   }
   return details;
 }
-
 
 export function normalizeError(err: unknown): NormalizedError {
   if (err instanceof AppError) {
@@ -297,7 +386,74 @@ export interface ApiErrorResponse {
 }
 EOF
 
-cat > src/shared/utils/sendErrors.ts << 'EOF'
+# ------------------------------------------------------------
+# framework specific files
+# ------------------------------------------------------------
+case "$framework" in
+
+  "Express")
+    # optional cors / cookie-parser wiring, built from what the user picked
+    app_imports=""
+    app_uses=""
+    case " $deps " in
+      *" cors "*)
+        app_imports+='import cors from "cors";'$'\n'
+        app_uses+='app.use(cors({ origin: process.env.FRONTEND_URL, credentials: true }));'$'\n'
+        ;;
+    esac
+    case " $deps " in
+      *" cookie-parser "*)
+        app_imports+='import cookieParser from "cookie-parser";'$'\n'
+        app_uses+='app.use(cookieParser());'$'\n'
+        ;;
+    esac
+
+    # NOTE: this heredoc is NOT quoted, so the two variables above get filled in.
+    # Do not put $ or backticks in this file's code.
+    cat > src/app.ts << EOF
+import express from "express";
+${app_imports}import routeNotFoundHandler from "./middleware/routeNotFound.js";
+import { errorHandler } from "./middleware/globalError.js";
+
+const app = express();
+${app_uses}app.use(express.json());
+
+app.get("/", (_req, res) => {
+  res.json({ ok: true });
+});
+
+app.use(routeNotFoundHandler);
+app.use(errorHandler);
+
+export default app;
+EOF
+
+    cat > src/server.ts << 'EOF'
+import app from "./app.js";
+import config from "./config/index.js";
+
+const main = async () => {
+  app.listen(config.port, () => {
+    console.log(`Server is running at http://localhost:${config.port}`);
+  });
+};
+
+main();
+EOF
+
+    cat > src/middleware/asyncHandler.ts << 'EOF'
+import type { RequestHandler } from "express";
+
+export function asyncHandler(handler: RequestHandler): RequestHandler {
+  return (req, res, next) => {
+    Promise.resolve()
+      .then(() => handler(req, res, next))
+      .catch(next);
+  };
+}
+EOF
+
+    cat > src/shared/utils/sendErrors.ts << 'EOF'
 import type { Response } from "express";
 import type { ErrorCode } from "../errors/appError.js";
 import type { ApiErrorResponse } from "./apiInterface.js";
@@ -318,7 +474,7 @@ export function sendError(
 }
 EOF
 
-cat > src/shared/utils/sendResponse.ts << 'EOF'
+    cat > src/shared/utils/sendResponse.ts << 'EOF'
 import type { Response } from "express";
 import type { ApiSuccessResponse } from "./apiInterface.js";
 
@@ -335,9 +491,7 @@ export function sendSuccess<T>(
 }
 EOF
 
-touch  src/middleware/{globalError,routeNotFound}.ts
-
-cat > src/middleware/globalError.ts << 'EOF' 
+    cat > src/middleware/globalError.ts << 'EOF'
 import type { NextFunction, Request, Response } from "express";
 import { sendError } from "../shared/utils/sendErrors.js";
 import { normalizeError } from "../shared/errors/normalizeError.js";
@@ -370,10 +524,9 @@ export function errorHandler(
 }
 EOF
 
-cat > src/middleware/routeNotFound.ts << 'EOF' 
+    cat > src/middleware/routeNotFound.ts << 'EOF'
 import type { NextFunction, Request, Response } from "express";
 import { AppErrors } from "../shared/errors/appError.js";
-
 
 const routeNotFoundHandler = (
   req: Request,
@@ -385,11 +538,154 @@ const routeNotFoundHandler = (
   next(AppErrors.notFound("Route"));
 };
 
-export default routeNotFoundHandler; 
+export default routeNotFoundHandler;
+EOF
+    ;;
+
+  "Fastify")
+    cat > src/app.ts << 'EOF'
+import Fastify from "fastify";
+import { normalizeError } from "./shared/errors/normalizeError.js";
+
+const app = Fastify({ logger: true });
+
+app.get("/", async () => ({ ok: true }));
+
+app.setNotFoundHandler((_req, reply) => {
+  reply.status(404).send({
+    success: false,
+    message: "Route Not found",
+    error: { code: "NOT_FOUND" },
+  });
+});
+
+app.setErrorHandler((err, _req, reply) => {
+  const normalized = normalizeError(err);
+  reply.status(normalized.statusCode).send({
+    success: false,
+    message: normalized.message,
+    error: { code: normalized.code, details: normalized.details },
+  });
+});
+
+export default app;
 EOF
 
+    cat > src/server.ts << 'EOF'
+import app from "./app.js";
+import config from "./config/index.js";
 
-printf 'PORT=5000\nDATABASE_URL=""\nJWT_SECRET=""\nFRONTEND_URL=""\n' > .env
+const main = async () => {
+  await app.listen({ port: Number(config.port), host: "0.0.0.0" });
+};
+
+main();
+EOF
+    ;;
+esac
+
+# ------------------------------------------------------------
+# database specific files
+# ------------------------------------------------------------
+case "$database" in
+
+  "PostgreSQL + Prisma 7")
+    mkdir -p prisma
+
+    cat > prisma/schema.prisma << 'EOF'
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+EOF
+
+    cat > prisma.config.ts << 'EOF'
+import "dotenv/config";
+import { defineConfig, env } from "prisma/config";
+
+export default defineConfig({
+  schema: "prisma/schema.prisma",
+  migrations: { path: "prisma/migrations" },
+  datasource: { url: env("DATABASE_URL") },
+});
+EOF
+
+    cat > src/db/prisma.ts << 'EOF'
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "../generated/prisma/client.js";
+import config from "../config/index.js";
+
+const adapter = new PrismaPg({ connectionString: config.connecting_string! });
+
+export const prisma = new PrismaClient({ adapter });
+EOF
+    ;;
+
+  "PostgreSQL + Drizzle")
+    cat > drizzle.config.ts << 'EOF'
+import "dotenv/config";
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  out: "./drizzle",
+  schema: "./src/db/schema.ts",
+  dialect: "postgresql",
+  dbCredentials: { url: process.env.DATABASE_URL! },
+});
+EOF
+
+    touch src/db/schema.ts
+
+    cat > src/db/index.ts << 'EOF'
+import { drizzle } from "drizzle-orm/node-postgres";
+import config from "../config/index.js";
+
+export const db = drizzle(config.connecting_string!);
+EOF
+    ;;
+
+  "MongoDB + Mongoose")
+    cat > src/db/connect.ts << 'EOF'
+import mongoose from "mongoose";
+import config from "../config/index.js";
+
+export async function connectDB() {
+  await mongoose.connect(config.connecting_string!);
+}
+EOF
+
+    # make server.ts call connectDB() before starting
+    # (-i.bak works on Git Bash, Linux and macOS)
+    sed -i.bak '2a import { connectDB } from "./db/connect.js";' src/server.ts
+    sed -i.bak 's/^const main = async () => {$/&\n  await connectDB();/' src/server.ts
+    rm -f src/server.ts.bak
+    ;;
+esac
+
+# ------------------------------------------------------------
+# .env and .gitignore
+# ------------------------------------------------------------
+printf 'PORT=5000\nFRONTEND_URL=""\n' > .env
+
+if [ "$database" != "None" ]; then
+  echo 'DATABASE_URL=""' >> .env
+fi
+
+case " $deps " in *" jose "*)       echo 'JWT_SECRET=""' >> .env ;; esac
+case " $deps " in *" stripe "*)     echo 'STRIPE_SECRET_KEY=""' >> .env ;; esac
+case " $deps " in *" cloudinary "*) echo 'CLOUDINARY_URL=""' >> .env ;; esac
+
 printf 'node_modules\n.env\ndist\n' > .gitignore
+if [ "$database" = "PostgreSQL + Prisma 7" ]; then
+  echo 'src/generated' >> .gitignore
+fi
 
 git init
+
+echo ""
+echo "Done. Setup: $framework + $database"
+echo "Next: fill in .env, then run: npm run dev"
